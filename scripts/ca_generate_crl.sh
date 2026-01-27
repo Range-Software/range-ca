@@ -6,6 +6,7 @@ myPath=$(dirname $0)
 caDir="$(dirname $myPath)"
 
 outCrlFile=
+useRootCert="false"
 
 assert_success()
 {
@@ -41,6 +42,8 @@ Usage: $myName.sh [OPTION]...
 
   optional
 
+    --root                            Generate CRL for root certificate
+
     --help, -h, -?                    Print this help and exit
 
 End-of-help
@@ -51,6 +54,9 @@ do
     case $1 in
         --crl=*)
             outCrlFile=$(extract_cmd_parameter_value "$1")
+            ;;
+        --root)
+            useRootCert="true"
             ;;
         --help | -h | -?)
             print_help
@@ -66,17 +72,22 @@ done
 
 assert_nonempty "$outCrlFile" "CRL file not specified (output)"
 
-caIntermediateDir="$caDir/intermediateCA"
-dstCrlFile="$caIntermediateDir/crl/crl.pem"
+caSubDir="$caDir/intermediateCA"
+if [ "$useRootCert" = "true" ]
+then
+    caSubDir="$caDir/rootCA"
+fi
+
+dstCrlFile="$caSubDir/crl/crl.pem"
 
 echo
 echo "Generate CRL"
 echo
 
-openssl ca -config "$caIntermediateDir/openssl.cnf" -gencrl -out "$dstCrlFile" -verbose
+openssl ca -config "$caSubDir/openssl.cnf" -gencrl -out "$dstCrlFile" -verbose
 assert_success $? "Failed to generate CRL file"
 
 cp -v "$dstCrlFile" "$outCrlFile"
 assert_success $? "Failed to copy CRL file"
 
-#echo "NOTE: To verify the server certificate run 'openssl x509 -noout -text -in \"$caIntermediateDir/certs/$certCommonName.cert.pem\"'"
+echo "NOTE: To verify the server certificate run 'openssl x509 -noout -text -in \"$caSubDir/certs/$certCommonName.cert.pem\"'"

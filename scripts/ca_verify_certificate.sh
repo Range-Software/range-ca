@@ -72,5 +72,8 @@ echo
 echo "Verify certificate"
 echo
 
+openssl ca -config "$caIntermediateDir/openssl.cnf" -gencrl -out "$caIntermediateDir/crl/crl.pem" -verbose
+assert_success $? "Failed to generate CRL file"
+
 openssl verify -extended_crl -verbose -CAfile "$caIntermediateDir/certs/ca-chain.cert.pem" -CRLfile "$caIntermediateDir/crl/crl.pem" -crl_check "$certFile"
 assert_success $? "Failed to verify certificate file"
