@@ -1,43 +1,17 @@
 #!/bin/bash
+#
+# Generate the root CA key and self-signed certificate. Called by ca_setup.sh.
 
-myName=$(basename $0 .sh)
-myPath=$(dirname $0)
+myName=$(basename "$0" .sh)
+myPath=$(cd "$(dirname "$0")" && pwd)
+. "$myPath/lib.sh"
 
-caDir="$(dirname $myPath)"
-certDays=7300
-keySize=4096
-
-assert_success()
-{
-    if [ $1 -ne 0 ]
-    then
-        echo "$2" >&2
-        exit 1
-    fi
-}
-
-assert_int()
-{
-    local _value=$1
-    if ! [[ $_value =~ ^[-]?[0-9]+$ ]]; then
-        echo "Value is not an integer. $2" >&2
-        exit 1
-    fi
-}
-
-assert_nonempty()
-{
-    if [ -z "$1" ]
-    then
-        echo "Value is empty. $2" >&2
-        exit 1
-    fi
-}
-
-extract_cmd_parameter_value()
-{
-    echo "${1#*=}"
-}
+caDir=$(ca_default_dir)
+subject=
+keyType=$RANGE_CA_DEFAULT_CA_KEY_TYPE
+keySize=$RANGE_CA_DEFAULT_CA_KEY_SIZE
+certDays=$RANGE_CA_DEFAULT_ROOT_DAYS
+rootKeyPasswordFile=
 
 print_help()
 {
@@ -46,10 +20,15 @@ Usage: $myName.sh [OPTION]...
 
   mandatory
 
+    --subject=[STRING]                Certificate subject (e.g. "/C=US/O=Org/CN=Org Root CA")
+
   optional
 
-    --key-size=[NUMBER]               Size of key in bits (default=$keySize)
+    --ca-dir=[PATH]                   Path to CA directory (default=$caDir)
+    --key-type=[rsa|ec]               Key type (default=$keyType)
+    --key-size=[NUMBER]               RSA key size in bits (default=$keySize)
     --cert-days=[NUMBER]              Certificate validity in days (default=$certDays)
+    --root-key-password-file=[PATH]   Encrypt the key with password read from this file
 
     --help, -h, -?                    Print this help and exit
 
@@ -59,45 +38,43 @@ End-of-help
 while [ $# -gt 0 ]
 do
     case $1 in
-        --key-size=*)
-            keySize=$(extract_cmd_parameter_value "$1")
-            ;;
-        --cert-days=*)
-            certDays=$(extract_cmd_parameter_value "$1")
-            ;;
-        --help | -h | -?)
-            print_help
-            exit 0
-            ;;
-        *)
-            echo "Unknown parameter '$1'" >&2
-            exit 1
-            ;;
+        --ca-dir=*)                 caDir=$(param_value "$1") ;;
+        --subject=*)                subject=$(param_value "$1") ;;
+        --key-type=*)               keyType=$(param_value "$1") ;;
+        --key-size=*)               keySize=$(param_value "$1") ;;
+        --cert-days=*)              certDays=$(param_value "$1") ;;
+        --root-key-password-file=*) rootKeyPasswordFile=$(param_value "$1") ;;
+        --help | -h | -\?)          print_help; exit 0 ;;
+        *)                          die "Unknown parameter '$1'" ;;
     esac
     shift
 done
 
-assert_int $certDays "Invalid root certificate validity"
-assert_int $keySize "Invalid key size"
+assert_nonempty "$subject" "Subject not specified"
+assert_int "$certDays" "Invalid root certificate validity"
+ca_init_dirs "$caDir"
+assert_file "$caRootDir/openssl.cnf" "Run ca_setup.sh first"
 
-caRootDir="$caDir/rootCA"
+keyFile="$caRootDir/private/ca.key.pem"
+certFile="$caRootDir/certs/ca.cert.pem"
 
-echo
-echo "Generate the root CA key pair"
-echo
+[ ! -e "$keyFile" ] || die "Root CA key '$keyFile' already exists"
 
-openssl genrsa -out "$caRootDir/private/ca.key.pem" $keySize && \
-chmod -v 400 "$caRootDir/private/ca.key.pem"
-assert_success $? "Failed to generate root CA key"
+section "Generate the root CA key"
 
-echo "NOTE: To view content of the private root CA key run 'openssl rsa -noout -text -in \"$caRootDir/private/ca.key.pem\"'"
+generate_key "$keyType" "$keySize" "$keyFile" "$rootKeyPasswordFile"
 
-echo
-echo "Create the root CA key pair"
-echo
+section "Create the root CA certificate"
 
-openssl req -config "$caRootDir/openssl.cnf" -key "$caRootDir/private/ca.key.pem" -new -x509 -days $certDays -sha256 -extensions v3_ca -out "$caRootDir/certs/ca.cert.pem" -verbose && \
-chmod -v 444 "$caRootDir/certs/ca.cert.pem"
-assert_success $? "Failed to create root CA certificate"
+passin=()
+if [ -n "$rootKeyPasswordFile" ]
+then
+    passin=(-passin "file:$rootKeyPasswordFile")
+fi
 
-echo "NOTE: To verify root CA certificate run 'openssl x509 -noout -text -in \"$caRootDir/certs/ca.cert.pem\"'"
+openssl req -config "$caRootDir/openssl.cnf" -key "$keyFile" ${passin[@]+"${passin[@]}"} \
+    -new -x509 -days "$certDays" -sha256 -extensions v3_ca -subj "$subject" -utf8 -out "$certFile" \
+    || die "Failed to create root CA certificate"
+chmod 444 "$certFile"
+
+note "To view the root CA certificate run 'openssl x509 -noout -text -in \"$certFile\"'"

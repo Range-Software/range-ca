@@ -1,14 +1,20 @@
 #!/bin/bash
+#
+# Generate a key pair and a certificate signed by the intermediate CA in one step.
+# The private key is written only to --key; the CA keeps no copy of it.
 
-myName=$(basename $0 .sh)
-myPath=$(dirname $0)
+myName=$(basename "$0" .sh)
+myPath=$(cd "$(dirname "$0")" && pwd)
+. "$myPath/lib.sh"
 
-caDir="$(dirname $myPath)"
+caDir=$(ca_default_dir)
 
 outKeyFile=
 outCertFile=
-
 keyPassword=
+keyPasswordFile=
+keyType=$RANGE_CA_DEFAULT_KEY_TYPE
+keySize=$RANGE_CA_DEFAULT_KEY_SIZE
 
 certCountry=
 certState=
@@ -18,39 +24,8 @@ certOrganizationUnit=
 certCommonName=
 certEmail=
 certExtension=
-defaultExtensions=("client_cert" "server_cert")
-
-assert_success()
-{
-    if [ $1 -ne 0 ]
-    then
-        echo "$2" >&2
-        exit 1
-    fi
-}
-
-assert_int()
-{
-    local _value=$1
-    if ! [[ $_value =~ ^[-]?[0-9]+$ ]]; then
-        echo "Value is not an integer. $2" >&2
-        exit 1
-    fi
-}
-
-assert_nonempty()
-{
-    if [ -z "$1" ]
-    then
-        echo "Value is empty. $2" >&2
-        exit 1
-    fi
-}
-
-extract_cmd_parameter_value()
-{
-    echo "${1#*=}"
-}
+certDays=
+subjectAltNames=
 
 print_help()
 {
@@ -61,19 +36,26 @@ Usage: $myName.sh [OPTION]...
 
     --key=[PATH]                      Path to file in which key will be stored
     --cert=[PATH]                     Path to file in which signed certificate will be stored
-    --extension=[STRING]              Extension for certificate type (values=[${defaultExtensions[*]}])
+    --extension=[STRING]              Certificate profile (values=[$RANGE_CA_EXTENSIONS])
 
-    --country=[STRING]                Country (default=$certCountry)
-    --state=[STRING]                  State (default=$certState)
-    --location=[STRING]               Location (default=$certLocation)
-    --organization=[STRING]           Organization (default=$certOrganization)
-    --organization-unit=[STRING]      Organization unit (default=$certOrganizationUnit)
-    --common-name=[STRING]            Common name (default=$certCommonName)
-    --email=[STRING]                  E-mail address (default=$certEmail)
+    --country=[STRING]                Country (2-letter ISO 3166 code)
+    --state=[STRING]                  State
+    --location=[STRING]               Location
+    --organization=[STRING]           Organization
+    --organization-unit=[STRING]      Organization unit
+    --common-name=[STRING]            Common name
 
   optional
 
-    --password=[STRING]               Key password (default=$keyPassword)
+    --email=[STRING]                  E-mail address (not included in the issued certificate)
+    --password-file=[PATH]            Encrypt the key with password read from this file
+    --password=[STRING]               Encrypt the key with this password (visible in the process
+                                      list, prefer --password-file)
+    --key-type=[rsa|ec]               Key type (default=$keyType)
+    --key-size=[NUMBER]               RSA key size in bits (default=$keySize)
+    --days=[NUMBER]                   Certificate validity in days
+    --san=[LIST]                      Subject alternative names for server_cert (see ca_sign_certificate.sh)
+    --ca-dir=[PATH]                   Path to CA directory (default=$caDir)
 
     --help, -h, -?                    Print this help and exit
 
@@ -83,47 +65,25 @@ End-of-help
 while [ $# -gt 0 ]
 do
     case $1 in
-        --extension=*)
-            certExtension=$(extract_cmd_parameter_value "$1")
-            ;;
-        --key=*)
-            outKeyFile=$(extract_cmd_parameter_value "$1")
-            ;;
-        --cert=*)
-            outCertFile=$(extract_cmd_parameter_value "$1")
-            ;;
-        --password=*)
-            keyPassword=$(extract_cmd_parameter_value "$1")
-            ;;
-        --country=*)
-            certCountry=$(extract_cmd_parameter_value "$1")
-            ;;
-        --state=*)
-            certState=$(extract_cmd_parameter_value "$1")
-            ;;
-        --location=*)
-            certLocation=$(extract_cmd_parameter_value "$1")
-            ;;
-        --organization=*)
-            certOrganization=$(extract_cmd_parameter_value "$1")
-            ;;
-        --organization-unit=*)
-            certOrganizationUnit=$(extract_cmd_parameter_value "$1")
-            ;;
-        --common-name=*)
-            certCommonName=$(extract_cmd_parameter_value "$1")
-            ;;
-        --email=*)
-            certEmail=$(extract_cmd_parameter_value "$1")
-            ;;
-        --help | -h | -?)
-            print_help
-            exit 0
-            ;;
-        *)
-            echo "Unknown parameter '$1'" >&2
-            exit 1
-            ;;
+        --ca-dir=*)            caDir=$(param_value "$1") ;;
+        --extension=*)         certExtension=$(param_value "$1") ;;
+        --key=*)               outKeyFile=$(param_value "$1") ;;
+        --cert=*)              outCertFile=$(param_value "$1") ;;
+        --password=*)          keyPassword=$(param_value "$1") ;;
+        --password-file=*)     keyPasswordFile=$(param_value "$1") ;;
+        --key-type=*)          keyType=$(param_value "$1") ;;
+        --key-size=*)          keySize=$(param_value "$1") ;;
+        --days=*)              certDays=$(param_value "$1") ;;
+        --san=*)               subjectAltNames=$(param_value "$1") ;;
+        --country=*)           certCountry=$(param_value "$1") ;;
+        --state=*)             certState=$(param_value "$1") ;;
+        --location=*)          certLocation=$(param_value "$1") ;;
+        --organization=*)      certOrganization=$(param_value "$1") ;;
+        --organization-unit=*) certOrganizationUnit=$(param_value "$1") ;;
+        --common-name=*)       certCommonName=$(param_value "$1") ;;
+        --email=*)             certEmail=$(param_value "$1") ;;
+        --help | -h | -\?)     print_help; exit 0 ;;
+        *)                     die "Unknown parameter '$1'" ;;
     esac
     shift
 done
@@ -131,44 +91,57 @@ done
 assert_nonempty "$outKeyFile" "Key file not specified (output)"
 assert_nonempty "$outCertFile" "Signed certificate file not specified (output)"
 assert_nonempty "$certExtension" "Certificate extension not specified"
+assert_extension "$certExtension"
 assert_nonempty "$certCountry" "Country not specified"
+assert_country "$certCountry"
 assert_nonempty "$certState" "State not specified"
 assert_nonempty "$certLocation" "Location not specified"
 assert_nonempty "$certOrganization" "Organization not specified"
 assert_nonempty "$certOrganizationUnit" "Organization unit not specified"
 assert_nonempty "$certCommonName" "Common name not specified"
-assert_nonempty "$certEmail" "E-mail address not specified"
+assert_common_name "$certCommonName"
+assert_key_type "$keyType"
+[ ! -e "$outKeyFile" ] || die "Key file '$outKeyFile' already exists"
+[ -z "$keyPassword" ] || [ -z "$keyPasswordFile" ] || die "Use either --password or --password-file"
 
-caRootDir="$caDir/rootCA"
-caIntermediateDir="$caDir/intermediateCA"
+if [ -n "$keyPassword" ]
+then
+    temp_file keyPasswordFile
+    printf '%s' "$keyPassword" > "$keyPasswordFile"
+elif [ -n "$keyPasswordFile" ]
+then
+    assert_file "$keyPasswordFile" "Key password file not found"
+fi
 
-subject="/C=${certCountry}/ST=${certState}/L=${certLocation}/O=${certOrganization}/OU=${certOrganizationUnit}/CN=${certCommonName}"
-dstKeyFile="$caIntermediateDir/private/$certCommonName.key.pem"
-dstCsrFile="$caIntermediateDir/csr/$certCommonName.csr.pem"
+passin=()
+if [ -n "$keyPasswordFile" ] && [ -s "$keyPasswordFile" ]
+then
+    passin=(-passin "file:$keyPasswordFile")
+fi
 
-echo
-echo "Generate key"
-echo
+subject=$(build_subject "$certCountry" "$certState" "$certLocation" "$certOrganization" "$certOrganizationUnit" "$certCommonName" "$certEmail")
+temp_file csrFile
 
-openssl genpkey -algorithm RSA -out "$dstKeyFile" -pass "pass:$keyPassword" && \
-chmod -v 400 "$dstKeyFile"
-assert_success $? "Failed to generate server key"
+# Remove the key if anything below fails.
+keyDone=no
+on_exit '[ "$keyDone" = yes ] || rm -f "$outKeyFile"'
 
-cp -v "$dstKeyFile" "$outKeyFile"
-assert_success $? "Failed to copy certificate file"
+section "Generate key"
 
-echo
-echo "Create certificate signing request (CSR)"
-echo
+generate_key "$keyType" "$keySize" "$outKeyFile" "$keyPasswordFile"
 
-openssl req -key "$dstKeyFile" -passin "pass:$keyPassword" -new -sha256 -out "$dstCsrFile" -subj "$subject" -batch -verbose
-assert_success $? "Failed to create server certificate signing request (CSR)"
+section "Create certificate signing request (CSR)"
 
-echo
-echo "Sign the CSR with the intermediate CA key"
-echo
+openssl req -key "$outKeyFile" ${passin[@]+"${passin[@]}"} -new -sha256 -subj "$subject" -utf8 -out "$csrFile" \
+    || die "Failed to create certificate signing request (CSR)"
 
-$myPath/ca_sign_certificate.sh --extension="$certExtension" --csr="$dstCsrFile" --cert="$outCertFile"
-assert_success $? "Failed to sign the server CSR with the intermediate CA key"
+signArgs=(--ca-dir="$caDir" --extension="$certExtension" --csr="$csrFile" --cert="$outCertFile")
+[ -z "$certDays" ] || signArgs+=(--days="$certDays")
+[ -z "$subjectAltNames" ] || signArgs+=(--san="$subjectAltNames")
 
-echo "NOTE: To view content of the certificate run 'openssl x509 -noout -text -in \"$outCertFile\"'"
+"$myPath/ca_sign_certificate.sh" "${signArgs[@]}" || die "Failed to sign the CSR with the intermediate CA key"
+
+keyDone=yes
+
+note "Key: $outKeyFile"
+note "Certificate: $outCertFile"

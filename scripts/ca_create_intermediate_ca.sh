@@ -1,43 +1,19 @@
 #!/bin/bash
+#
+# Generate the intermediate CA key and certificate signed by the root CA and build the CA chain.
+# Called by ca_setup.sh and ca_renew_intermediate_ca.sh.
 
-myName=$(basename $0 .sh)
-myPath=$(dirname $0)
+myName=$(basename "$0" .sh)
+myPath=$(cd "$(dirname "$0")" && pwd)
+. "$myPath/lib.sh"
 
-caDir="$(dirname $myPath)"
-certDays=3650
-keySize=4096
-
-assert_success()
-{
-    if [ $1 -ne 0 ]
-    then
-        echo "$2" >&2
-        exit 1
-    fi
-}
-
-assert_int()
-{
-    local _value=$1
-    if ! [[ $_value =~ ^[-]?[0-9]+$ ]]; then
-        echo "Value is not an integer. $2" >&2
-        exit 1
-    fi
-}
-
-assert_nonempty()
-{
-    if [ -z "$1" ]
-    then
-        echo "Value is empty. $2" >&2
-        exit 1
-    fi
-}
-
-extract_cmd_parameter_value()
-{
-    echo "${1#*=}"
-}
+caDir=$(ca_default_dir)
+subject=
+keyType=$RANGE_CA_DEFAULT_CA_KEY_TYPE
+keySize=$RANGE_CA_DEFAULT_CA_KEY_SIZE
+certDays=$RANGE_CA_DEFAULT_INTERMEDIATE_DAYS
+rootKeyPasswordFile=
+reuseKey=false
 
 print_help()
 {
@@ -46,10 +22,16 @@ Usage: $myName.sh [OPTION]...
 
   mandatory
 
+    --subject=[STRING]                Certificate subject (e.g. "/C=US/O=Org/CN=Org Intermediate CA")
+
   optional
 
-    --key-size=[NUMBER]               Size of key in bits (default=$keySize)
+    --ca-dir=[PATH]                   Path to CA directory (default=$caDir)
+    --key-type=[rsa|ec]               Key type (default=$keyType)
+    --key-size=[NUMBER]               RSA key size in bits (default=$keySize)
     --cert-days=[NUMBER]              Certificate validity in days (default=$certDays)
+    --root-key-password-file=[PATH]   Password file of an encrypted root CA key
+    --reuse-key                       Keep the existing intermediate CA key (renewal)
 
     --help, -h, -?                    Print this help and exit
 
@@ -59,67 +41,70 @@ End-of-help
 while [ $# -gt 0 ]
 do
     case $1 in
-        --key-size=*)
-            keySize=$(extract_cmd_parameter_value "$1")
-            ;;
-        --cert-days=*)
-            certDays=$(extract_cmd_parameter_value "$1")
-            ;;
-        --help | -h | -?)
-            print_help
-            exit 0
-            ;;
-        *)
-            echo "Unknown parameter '$1'" >&2
-            exit 1
-            ;;
+        --ca-dir=*)                 caDir=$(param_value "$1") ;;
+        --subject=*)                subject=$(param_value "$1") ;;
+        --key-type=*)               keyType=$(param_value "$1") ;;
+        --key-size=*)               keySize=$(param_value "$1") ;;
+        --cert-days=*)              certDays=$(param_value "$1") ;;
+        --root-key-password-file=*) rootKeyPasswordFile=$(param_value "$1") ;;
+        --reuse-key)                reuseKey=true ;;
+        --help | -h | -\?)          print_help; exit 0 ;;
+        *)                          die "Unknown parameter '$1'" ;;
     esac
     shift
 done
 
-assert_int $certDays "Invalid intermediate certificate validity"
-assert_int $keySize "Invalid key size"
+assert_nonempty "$subject" "Subject not specified"
+assert_int "$certDays" "Invalid intermediate certificate validity"
+ca_init_dirs "$caDir"
+assert_ca_exists "$caDir"
+assert_root_key "$caRootDir" "$rootKeyPasswordFile" "to sign the intermediate CA"
 
-caRootDir="$caDir/rootCA"
-caIntermediateDir="$caDir/intermediateCA"
+keyFile="$caIntermediateDir/private/intermediate.key.pem"
+certFile="$caIntermediateDir/certs/intermediate.cert.pem"
+chainFile="$caIntermediateDir/certs/ca-chain.cert.pem"
+csrFile="$caRootDir/csr/intermediate.csr.pem"
 
-echo
-echo "Generate the intermediate CA key pair"
-echo
+passin=()
+if [ -n "$rootKeyPasswordFile" ]
+then
+    passin=(-passin "file:$rootKeyPasswordFile")
+fi
 
-openssl genrsa -out "$caIntermediateDir/private/intermediate.key.pem" $keySize && \
-chmod -v 400 "$caIntermediateDir/private/intermediate.key.pem"
-assert_success $? "Failed to generate intermediate CA key"
+ca_lock "$caRootDir"
 
-echo "NOTE: To view content of the private intermediate CA key run 'openssl rsa -noout -text -in \"$caIntermediateDir/private/intermediate.key.pem\"'"
+if [ "$reuseKey" = true ]
+then
+    assert_file "$keyFile" "No intermediate CA key to reuse"
+else
+    section "Generate the intermediate CA key"
+    [ ! -e "$keyFile" ] || die "Intermediate CA key '$keyFile' already exists"
+    generate_key "$keyType" "$keySize" "$keyFile"
+fi
 
-echo
-echo "Create the intermediate CA certificate signing request (CSR)"
-echo
+section "Create the intermediate CA certificate signing request (CSR)"
 
-openssl req -config "$caIntermediateDir/openssl.cnf" -key "$caIntermediateDir/private/intermediate.key.pem" -new -sha256 -out "$caRootDir/csr/intermediate.csr.pem" -batch -verbose
-assert_success $? "Failed to create intermediate CA certificate signing request (CSR)"
+openssl req -config "$caIntermediateDir/openssl.cnf" -key "$keyFile" -new -sha256 -subj "$subject" -utf8 -out "$csrFile" \
+    || die "Failed to create intermediate CA certificate signing request (CSR)"
 
-echo
-echo "Sign the intermediate CSR with the root CA key"
-echo
+section "Sign the intermediate CSR with the root CA key"
 
-openssl ca -config "$caRootDir/openssl.cnf" -extensions v3_intermediate_ca -days $certDays -notext -md sha256 -in "$caRootDir/csr/intermediate.csr.pem" -out "$caIntermediateDir/certs/intermediate.cert.pem" -batch -verbose && \
-chmod -v 444 "$caIntermediateDir/certs/intermediate.cert.pem"
-assert_success $? "Failed to sign the intermediate CSR with the root CA key"
+temp_file newCertFile
+openssl ca -config "$caRootDir/openssl.cnf" -extensions v3_intermediate_ca -days "$certDays" -notext -md sha256 \
+    -rand_serial ${passin[@]+"${passin[@]}"} -in "$csrFile" -out "$newCertFile" -batch \
+    || die "Failed to sign the intermediate CSR with the root CA key"
 
-echo "NOTE: To check the index file run 'cat \"$caRootDir/index.txt\"'"
-#>> V 330503082700Z 1000 unknown /C=US/ST=California/O=Example Corp/OU=IT Department/CN=Intermediate CA
+openssl verify -CAfile "$caRootDir/certs/ca.cert.pem" "$newCertFile" > /dev/null \
+    || die "New intermediate CA certificate does not verify against the root CA"
 
-echo "NOTE: To verify the Intermediate CA Certificate content run 'openssl x509 -noout -text -in \"$caIntermediateDir/certs/intermediate.cert.pem\"'"
-echo "NOTE: To verify the Intermediate CA Certificate against the root certificate run 'openssl verify -CAfile \"$caRootDir/certs/ca.cert.pem\" \"$caIntermediateDir/certs/intermediate.cert.pem\"'"
-#>> /root/myCA/intermediateCA/certs/intermediate.cert.pem: OK
+rm -f "$certFile" "$chainFile"
+cp "$newCertFile" "$certFile"
+chmod 444 "$certFile"
 
-echo
-echo "Generate OpenSSL Create Certificate Chain (Certificate Bundle)"
-echo
+section "Create the CA chain (certificate bundle)"
 
-cat "$caIntermediateDir/certs/intermediate.cert.pem" "$caRootDir/certs/ca.cert.pem" > "$caIntermediateDir/certs/ca-chain.cert.pem"
+cat "$certFile" "$caRootDir/certs/ca.cert.pem" > "$chainFile"
+chmod 444 "$chainFile"
 
-echo "NOTE: To verify the certificate chain run 'openssl verify -CAfile \"$caIntermediateDir/certs/ca-chain.cert.pem\" \"$caIntermediateDir/certs/intermediate.cert.pem\"'"
-#>> /root/myCA/intermediateCA/certs/intermediate.cert.pem: OK
+note "To view the intermediate CA certificate run 'openssl x509 -noout -text -in \"$certFile\"'"
+note "CA chain: $chainFile"

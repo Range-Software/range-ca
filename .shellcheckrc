@@ -1,0 +1,8 @@
+# ShellCheck configuration: shellcheck -x scripts/*.sh tests/*.sh
+external-sources=true
+source-path=SCRIPTDIR
+# SC2016: on_exit/expect_true take code in single quotes on purpose (evaluated later).
+# SC2034: defaults in lib.sh, variables read only after eval, and unused fields of "read".
+# SC2154: variables assigned by name (temp_file <variable>).
+# SC1003: backslash in single quotes is a literal backslash on purpose.
+disable=SC2016,SC2034,SC2154,SC1003

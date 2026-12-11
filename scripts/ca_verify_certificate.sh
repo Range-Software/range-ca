@@ -1,34 +1,14 @@
 #!/bin/bash
+#
+# Verify a certificate against the CA chain and the current intermediate CRL.
+# Read-only: the CA is not modified.
 
-myName=$(basename $0 .sh)
-myPath=$(dirname $0)
+myName=$(basename "$0" .sh)
+myPath=$(cd "$(dirname "$0")" && pwd)
+. "$myPath/lib.sh"
 
-caDir="$(dirname $myPath)"
-
+caDir=$(ca_default_dir)
 certFile=
-
-assert_success()
-{
-    if [ $1 -ne 0 ]
-    then
-        echo "$2" >&2
-        exit 1
-    fi
-}
-
-assert_nonempty()
-{
-    if [ -z "$1" ]
-    then
-        echo "Value is empty. $2" >&2
-        exit 1
-    fi
-}
-
-extract_cmd_parameter_value()
-{
-    echo "${1#*=}"
-}
 
 print_help()
 {
@@ -41,6 +21,8 @@ Usage: $myName.sh [OPTION]...
 
   optional
 
+    --ca-dir=[PATH]                   Path to CA directory (default=$caDir)
+
     --help, -h, -?                    Print this help and exit
 
 End-of-help
@@ -49,31 +31,32 @@ End-of-help
 while [ $# -gt 0 ]
 do
     case $1 in
-        --cert=*)
-            certFile=$(extract_cmd_parameter_value "$1")
-            ;;
-        --help | -h | -?)
-            print_help
-            exit 0
-            ;;
-        *)
-            echo "Unknown parameter '$1'" >&2
-            exit 1
-            ;;
+        --ca-dir=*)        caDir=$(param_value "$1") ;;
+        --cert=*)          certFile=$(param_value "$1") ;;
+        --help | -h | -\?) print_help; exit 0 ;;
+        *)                 die "Unknown parameter '$1'" ;;
     esac
     shift
 done
 
 assert_nonempty "$certFile" "Certificate file not specified"
+assert_file "$certFile" "Certificate file not found"
+ca_init_dirs "$caDir"
+assert_ca_exists "$caDir"
 
-caIntermediateDir="$caDir/intermediateCA"
+chainFile="$caIntermediateDir/certs/ca-chain.cert.pem"
+crlFile="$caIntermediateDir/crl/intermediate.crl.pem"
 
-echo
-echo "Verify certificate"
-echo
+section "Verify certificate"
 
-openssl ca -config "$caIntermediateDir/openssl.cnf" -gencrl -out "$caIntermediateDir/crl/crl.pem" -verbose
-assert_success $? "Failed to generate CRL file"
-
-openssl verify -extended_crl -verbose -CAfile "$caIntermediateDir/certs/ca-chain.cert.pem" -CRLfile "$caIntermediateDir/crl/crl.pem" -crl_check "$certFile"
-assert_success $? "Failed to verify certificate file"
+if [ -f "$crlFile" ]
+then
+    if ! openssl verify -verbose -CAfile "$chainFile" -CRLfile "$crlFile" -crl_check "$certFile"
+    then
+        echo "Certificate is not valid. If the error above is about the CRL, regenerate it with ca_generate_crl.sh" >&2
+        exit 1
+    fi
+else
+    warn "No CRL '$crlFile', revocation is not checked. Generate it with ca_generate_crl.sh"
+    openssl verify -verbose -CAfile "$chainFile" "$certFile" || die "Certificate is not valid"
+fi

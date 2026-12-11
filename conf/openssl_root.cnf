@@ -1,63 +1,62 @@
-[ ca ]                                                   # The default CA section
-default_ca = CA_default                                  # The default CA name
+# Range CA - root CA configuration.
+# <ca-dir> is replaced by ca_setup.sh. The subject is passed on the command line (-subj),
+# so this file contains no user supplied values except the directory.
 
-[ CA_default ]                                           # Default settings for the CA
-dir               = <ca-dir>                             # CA directory
-certs             = $dir/certs                           # Certificates directory
-crl_dir           = $dir/crl                             # CRL directory
-new_certs_dir     = $dir/newcerts                        # New certificates directory
-database          = $dir/index.txt                       # Certificate index file
-serial            = $dir/serial                          # Serial number file
-RANDFILE          = $dir/private/.rand                   # Random number file
-private_key       = $dir/private/ca.key.pem              # Root CA private key
-certificate       = $dir/certs/ca.cert.pem               # Root CA certificate
-crl               = $dir/crl/ca.crl.pem                  # Root CA CRL
-crlnumber         = $dir/crlnumber                       # Root CA CRL number
-crl_extensions    = crl_ext                              # CRL extensions
-default_crl_days  = 30                                   # Default CRL validity days
-default_md        = sha256                               # Default message digest
-preserve          = no                                   # Preserve existing extensions
-email_in_dn       = no                                   # Exclude email from the DN
-name_opt          = ca_default                           # Formatting options for names
-cert_opt          = ca_default                           # Certificate output options
-policy            = policy_strict                        # Certificate policy
-unique_subject    = no                                   # Allow multiple certs with the same DN
+[ ca ]
+default_ca = CA_default
 
-[ policy_strict ]                                        # Policy for stricter validation
-countryName             = match                          # Must match the issuer's country
-stateOrProvinceName     = match                          # Must match the issuer's state
-organizationName        = match                          # Must match the issuer's organization
-organizationalUnitName  = optional                       # Organizational unit is optional
-commonName              = supplied                       # Must provide a common name
-emailAddress            = optional                       # Email address is optional
+[ CA_default ]
+dir               = <ca-dir>                   # Root CA directory
+certs             = $dir/certs                 # Certificates directory
+crl_dir           = $dir/crl                   # CRL directory
+new_certs_dir     = $dir/newcerts              # Every issued certificate, named <serial>.pem
+database          = $dir/index.txt             # Certificate database
+serial            = $dir/serial                # Serial number file (unused with -rand_serial)
+private_key       = $dir/private/ca.key.pem    # Root CA private key
+certificate       = $dir/certs/ca.cert.pem     # Root CA certificate
+crl               = $dir/crl/ca.crl.pem        # Root CA CRL
+crlnumber         = $dir/crlnumber             # Root CA CRL number
+crl_extensions    = crl_ext                    # CRL extensions
+default_days      = 3650                       # Validity of certificates signed by the root (intermediate CAs)
+default_crl_days  = 365                        # Root CRL is rarely regenerated (root key may be offline)
+default_md        = sha256                     # Message digest
+preserve          = no                         # Do not preserve DN order of the request
+email_in_dn       = no                         # Exclude email from the DN
+name_opt          = ca_default                 # Name output format
+cert_opt          = ca_default                 # Certificate output format
+policy            = policy_strict              # Intermediate CA must belong to the same organization
+unique_subject    = no                         # Allow renewal of the intermediate CA with the same subject
+copy_extensions   = none                       # Never copy extensions from requests
 
-[ req ]                                                  # Request settings
-default_bits        = 4096                               # Default key size
-distinguished_name  = req_distinguished_name             # Default DN template
-string_mask         = utf8only                           # UTF-8 encoding
-default_md          = sha256                             # Default message digest
-prompt              = no                                 # Non-interactive mode
+[ policy_strict ]
+countryName             = match
+stateOrProvinceName     = match
+organizationName        = match
+organizationalUnitName  = optional
+commonName              = supplied
+emailAddress            = optional
 
-[ req_distinguished_name ]                               # Template for the DN in the CSR
-countryName                     = <country-name>         # Country Name (2 letter code)
-stateOrProvinceName             = <state>                # State or Province Name (full name)
-localityName                    = <location>             # Locality Name (city)
-0.organizationName              = <organization>         # Organization Name (company)
-organizationalUnitName          = <organization-unit>    # Organizational Unit Name (section)
-commonName                      = <common-name>          # Common Name (your domain)
-emailAddress                    = <email>                # Email Address
+[ req ]
+default_md          = sha256
+distinguished_name  = req_distinguished_name
+string_mask         = utf8only
+utf8                = yes
+prompt              = no
 
-[ v3_ca ]                                           # Root CA certificate extensions
-subjectKeyIdentifier = hash                         # Subject key identifier
-authorityKeyIdentifier = keyid:always,issuer        # Authority key identifier
-basicConstraints = critical, CA:true                # Basic constraints for a CA
-keyUsage = critical, keyCertSign, cRLSign           # Key usage for a CA
+[ req_distinguished_name ]
+# Empty: subject is given with -subj
 
-[ crl_ext ]                                         # CRL extensions
-authorityKeyIdentifier = keyid:always,issuer        # Authority key identifier
+[ v3_ca ]                                                     # Root CA certificate extensions
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer
+basicConstraints       = critical, CA:true
+keyUsage               = critical, keyCertSign, cRLSign
 
-[ v3_intermediate_ca ]
-subjectKeyIdentifier = hash
-authorityKeyIdentifier = keyid:always,issuer
-basicConstraints = critical, CA:true, pathlen:0
-keyUsage = critical, digitalSignature, cRLSign, keyCertSign
+[ v3_intermediate_ca ]                                        # Intermediate CA certificate extensions
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always, issuer
+basicConstraints       = critical, CA:true, pathlen:0
+keyUsage               = critical, digitalSignature, cRLSign, keyCertSign
+
+[ crl_ext ]
+authorityKeyIdentifier = keyid:always, issuer
